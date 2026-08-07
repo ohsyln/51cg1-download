@@ -3,7 +3,6 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="google-site-verification" content="81m6EsuUK7w2aaONWyiYKyLXLj4jZqxgn4LgG9SooMI" />
 <title>Downloader</title>
 <style>
 body {
@@ -80,240 +79,148 @@ body {
 }
 </style>
 <script>
-if (!crossOriginIsolated) SharedArrayBuffer = ArrayBuffer;
+/* ---------------------- Utility ---------------------- */
+const fetchBinary = async url => new Uint8Array(await (await fetch(url)).arrayBuffer());
+const hexToBytes = hex => new Uint8Array(hex.match(/.{1,2}/g).map(b => parseInt(b,16)));
+const merge = arrays => Uint8Array.from(arrays.flatMap(a => [...a]));
 
-function extractM3U(text) {
-    const delimiter = '&'
-    const startString = 'http'
-    const regex = new RegExp(`(?<=${startString})(.*?)(?=${delimiter})`)
-    const match = text.match(regex)
-    return match ? match[1] : null
-}
+/* ---------------------- DOM Module ---------------------- */
+const addDownloadBox = (url) => {
+    const uid = Math.random().toString().slice(2);
+    const div = document.createElement('div');
+    div.id = "div" + uid;
+    div.className = "div-box";
 
-function reformM3ULink(url) {
-    return 'http' + url.replaceAll('\\', '')
-}
+    const a = document.createElement('a');
+    a.textContent = "Click to Download";
+    a.href = "javascript:;";
+    a.onclick = () => startDownload(url, uid);
 
-function updateProgress(increment, progress, uid) {
-    var out = progress
-    console.log('before:' , out, increment, uid)
-    if (out < 100) {
-        out = out + increment
-        document.getElementById("progress-bar" + uid).style.width = out + "%";
+    div.appendChild(a);
+    document.getElementById('container').appendChild(div);
+};
+
+const createProgress = uid => {
+    const div = document.getElementById("div" + uid);
+    const pc = document.createElement('div');
+    pc.className = "progress-container";
+    pc.id = "pc" + uid;
+
+    const pb = document.createElement('div');
+    pb.className = "progress-bar";
+    pb.id = "pb" + uid;
+
+    pc.appendChild(pb);
+    div.appendChild(pc);
+};
+
+const updateProgress = (uid, pct) =>
+    document.getElementById("pb" + uid).style.width = pct + "%";
+
+/* ---------------------- M3U Parser ---------------------- */
+const parseM3U = text => {
+    const lines = text.split("\n");
+    return {
+        crypto: lines.find(l => l.startsWith("#EXT-X-KEY")) || null,
+        init: (lines.find(l => l.startsWith("#EXT-X-MAP")) || "").match(/URI="(.*?)"/)?.[1] || null,
+        segments: lines.filter(l => l.startsWith("http"))
+    };
+};
+
+const playlistType = info =>
+    info.crypto ? "enc" : info.init ? "fmp4" : "ts";
+
+/* ---------------------- Segment Handlers ---------------------- */
+const decryptTS = async (url, key, iv) => {
+    const encrypted = await fetchBinary(url);
+    const cryptoKey = await crypto.subtle.importKey("raw", key, { name:"AES-CBC" }, false, ["decrypt"]);
+    return new Uint8Array(await crypto.subtle.decrypt({ name:"AES-CBC", iv }, cryptoKey, encrypted));
+};
+
+const handleEncrypted = async (info, uid) => {
+    const key = await fetchBinary(info.crypto.match(/URI="(.*?)"/)[1]);
+    const iv = hexToBytes(info.crypto.split("IV=0x")[1]);
+    const segs = [];
+
+    for (let i = 0; i < info.segments.length; i++) {
+        segs.push(await decryptTS(info.segments[i], key, iv));
+        updateProgress(uid, ((i+1)/info.segments.length)*100);
     }
-    console.log('after:' , out, increment)
-    return out 
-}
+    return merge(segs);
+};
 
-function addDOM(url) {
-    console.log('Adding download links to DOM..')
-
-    // Generate div
-    const r = Math.floor(Math.random() * 10000000).toString()
-    const newDiv = document.createElement('div')
-    const unique_id = 'div' + r
-    newDiv.id = unique_id
-    newDiv.classList.add('div-box')
-
-    // Generate <a> tag for user to click
-    const ahref = document.createElement('a')
-    ahref.textContent = 'Click to Download'
-    ahref.onclick = function() {
-        userDownload(url, r)
+const handleUnencrypted = async (info, uid) => {
+    const segs = [];
+    for (let i = 0; i < info.segments.length; i++) {
+        segs.push(await fetchBinary(info.segments[i]));
+        updateProgress(uid, ((i+1)/info.segments.length)*100);
     }
-    ahref.href = 'javascript:;'
+    return merge(segs);
+};
 
-    document.getElementById('container').append(newDiv)
-    //document.getElementById(unique_id).append(imgElement)
-    document.getElementById(unique_id).append(ahref)
-}
+const handleFMP4 = async (info, uid) => {
+    const segs = [await fetchBinary(info.init)];
+    updateProgress(uid, 10);
 
-async function crawlUrls(url) {
-    console.log('Crawling:', url)
-    await fetch(url)
-    .then(response => response.text())
-    .then(text => {
-        const parser = new DOMParser()
-        const doc = parser.parseFromString(text, 'text/html')
-
-        const elements = doc.querySelectorAll('div.dplayer')
-        elements.forEach(element => {
-            let text = element.getAttribute('data-config')
-            let extracted = extractM3U(text) 
-            let reformed = reformM3ULink(extracted)
-            console.log('Reformed M3U link:', reformed)
-            addDOM(reformed)
-        })
-    })
-    .catch(error => {
-        console.error('Error fetching or parsing data:', error)
-    })
-}
-
-/* Converts hexString to Uint8Array */
-function hexToUint8Array(hexString) {
-  if (hexString.length % 2 !== 0) {
-    throw new Error("Hex string must have an even number of characters");
-  }
-
-  const byteArray = new Uint8Array(hexString.length / 2);
-  for (let i = 0; i < hexString.length; i += 2) {
-    const hexByte = hexString.substring(i, i + 2);
-    const byte = parseInt(hexByte, 16);
-    byteArray[i / 2] = byte;
-  }
-  return byteArray;
-}
-
-/* Helper function to fetch AES key */
-async function getAESkey(text) {
-    console.log('Retrieving AES key..')
-    const delimiter = '"'
-    const startString = 'URI="'
-    const regex = new RegExp(`(?<=${startString})(.*?)(?=${delimiter})`)
-    const match = text.match(regex)
-    const response = await fetch(match[1])
-    const arrayBuffer = await response.arrayBuffer()
-    const out = new Uint8Array(arrayBuffer)
-    console.log('Extracted AES key:', out)
-    return out
-}
-
-/* Helper function to extract IV */
-function getIV(text) {
-    console.log('Extracting IV..')
-    const hx = text.split('=0x')[1]
-    const out = hexToUint8Array(hx)
-    console.log('Extracted IV:', out)
-    return out
-}
-
-/* Used to decrypt blob response that is fetched from url */
-async function decryptBlob(url, key, iv) {
-  const response = await fetch(url)
-  const encryptedBlob = await response.blob()
-  const encryptedData = await encryptedBlob.arrayBuffer()
-  const keyBytes = await crypto.subtle.importKey(
-    "raw",
-    key,
-    { name: "AES-CBC", },
-    false,
-    ["decrypt"]
-  );
-
-  const decryptedBytes = await crypto.subtle.decrypt(
-    { name: "AES-CBC", iv: iv },
-    keyBytes,
-    encryptedData 
-  );
-
-  return new Uint8Array(decryptedBytes)
-}
-
-/* Helper function to merge Uint8Arrays */
-function mergeUint8Arrays(arrays) {
-  let totalLength = 0;
-  for (const arr of arrays) {
-    totalLength += arr.length;
-  }
-  const merged = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const arr of arrays) {
-    merged.set(arr, offset);
-    offset += arr.length;
-  }
-  return merged;
-}
-
-/* Create progress bar for a download */
-function createProgressBar(uid) {
-    // Generate div
-    const pcontainer = document.createElement('div')
-    pcontainer.classList.add('progress-container')
-    pcontainer.id = 'progress-container' + uid
-    const pbar = document.createElement('div')
-    pbar.classList.add('progress-bar')
-    pbar.id = 'progress-bar' + uid 
-
-    document.getElementById('div' + uid).appendChild(pcontainer)
-    document.getElementById('progress-container' + uid).appendChild(pbar)
-}
-
-/* Individually fetches and decrypts each part, then return all parts */
-async function crawlM3U(url, uid) {
-    console.log('Downloading .ts parts from:', url)
-
-    createProgressBar(uid)
-
-    var parts = []
-    var crypto_info
-    var increment = 0
-    await fetch(url)
-    .then(response => response.text())
-    .then(text => {
-        console.log(text)
-        const elements = text.split('\n')
-        const number_of_parts = Math.floor((elements.length - 7) / 2)
-        increment = 100 / number_of_parts
-        for (const element of elements) {
-            if (element.startsWith('#EXT-X-KEY')) {
-                crypto_info = element
-                console.log(crypto_info)
-            }
-            if (element.startsWith('http')) {
-                parts.push(element)
-            }
-        }
-        console.log('Expected no.:', number_of_parts, 'Retrieved no.:', parts.length)
-    })
-    .catch(error => {
-        console.error('Error fetching or parsing data:', error)
-        return null
-    })
-   
-    console.log('crypto_info', crypto_info, typeof crypto_info)
-    let key = await getAESkey(crypto_info)
-    let iv = getIV(crypto_info)
-    let decrypted_parts = []
-    let progress = 0.0
-    let part_no = 1
-    // Decrypt each part
-    for (const part of parts) {
-        decrypted_parts.push(await decryptBlob(part, key, iv)) 
-        progress = updateProgress(increment, progress, uid)
-        console.log('Downloading part:', part_no)
-        part_no += 1
-    console.log(increment, progress)
+    for (let i = 0; i < info.segments.length; i++) {
+        segs.push(await fetchBinary(info.segments[i]));
+        updateProgress(uid, ((i+1)/info.segments.length)*100);
     }
-    // Merge
-    return mergeUint8Arrays(decrypted_parts) 
-}
+    return merge(segs);
+};
 
-async function forceDownload(blob, output_name) {
+/* ---------------------- Download Manager ---------------------- */
+const downloadPlaylist = async (url, uid) => {
+    const info = parseM3U(await (await fetch(url)).text());
+    const type = playlistType(info);
+
+    if (type === "enc") return handleEncrypted(info, uid);
+    if (type === "fmp4") return handleFMP4(info, uid);
+    return handleUnencrypted(info, uid);
+};
+
+const forceDownload = (bytes, name) => {
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = output_name;
-    document.body.appendChild(link);
+    link.href = URL.createObjectURL(new Blob([bytes]));
+    link.download = name;
     link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(link.href); // Clean up memory
-}
+    URL.revokeObjectURL(link.href);
+};
 
-/* Called when user clicks download link */
-async function userDownload(url, uid) {
-    const r = Math.floor(Math.random() * 10000000).toString()
-    var ts = await crawlM3U(url, uid)
-    forceDownload(new Blob([ts]), r + '.ts')
-}
-/* Called when user submits their url */
-async function userSubmit() {
-    // Clear port
-    document.getElementById('container').innerHTML = ''
-    // Get links
-    url = document.getElementById('user-input').value
-    await crawlUrls(url)
-}
+/* ---------------------- Main Download Flow ---------------------- */
+const startDownload = async (url, uid) => {
+    const div = document.getElementById("div" + uid);
+    div.innerHTML = "Downloading...";
+    createProgress(uid);
 
+    const data = await downloadPlaylist(url, uid);
+    forceDownload(data, uid + ".ts");
+
+    div.innerHTML = "";
+    const a = document.createElement("a");
+    a.textContent = "Click to Download Again";
+    a.href = URL.createObjectURL(new Blob([data]));
+    a.download = uid + ".ts";
+    div.appendChild(a);
+};
+
+/* ---------------------- Page Crawler ---------------------- */
+const crawlUrls = async (url) => {
+    const html = await (await fetch(url)).text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+
+    doc.querySelectorAll("div.dplayer").forEach(p => {
+        const cfg = JSON.parse(p.getAttribute("data-config"));
+        const m3u = cfg.video_h265?.url || cfg.video?.url;
+        if (m3u) addDownloadBox(m3u);
+    });
+};
+
+/* ---------------------- UI ---------------------- */
+const userSubmit = async () => {
+    document.getElementById("container").innerHTML = "";
+    crawlUrls(document.getElementById("user-input").value);
+};
 </script>
 <script async src="https://www.googletagmanager.com/gtag/js?id=G-P3RS0LEQ1C"></script>
 <script>
@@ -324,17 +231,18 @@ async function userSubmit() {
   gtag('config', 'G-P3RS0LEQ1C');
 </script>
 </head>
-<body>
-51cg1 Downloader (only supports downloading as .ts) 
-<br/><br/>
-<div class="input">
-    <input id='user-input' type="text" placeholder="https://www.51cg1.com/archives/207440/"></input>
-    <input id='submit-button' type="submit" onclick="userSubmit()"></input>
-</div>
-<br/>
 
-<div class="container" id="container">
+<body>
+51cg1 Downloader (only supports .ts)
+<br><br>
+
+<div class="input">
+    <input id="user-input" type="text" placeholder="https://51cg1.com/archives/207440">
+    <input id="submit-button" type="submit" onclick="userSubmit()">
 </div>
+
+<br>
+<div class="container" id="container"></div>
 
 </body>
 </html>
