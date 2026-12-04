@@ -146,7 +146,7 @@ const handleEncrypted = async (info, uid) => {
         segs.push(await decryptTS(info.segments[i], key, iv));
         updateProgress(uid, ((i+1)/info.segments.length)*100);
     }
-    return merge(segs);
+    return segs;
 };
 
 const handleUnencrypted = async (info, uid) => {
@@ -155,7 +155,7 @@ const handleUnencrypted = async (info, uid) => {
         segs.push(await fetchBinary(info.segments[i]));
         updateProgress(uid, ((i+1)/info.segments.length)*100);
     }
-    return merge(segs);
+    return segs;
 };
 
 const handleFMP4 = async (info, uid) => {
@@ -166,7 +166,7 @@ const handleFMP4 = async (info, uid) => {
         segs.push(await fetchBinary(info.segments[i]));
         updateProgress(uid, ((i+1)/info.segments.length)*100);
     }
-    return merge(segs);
+    return segs;
 };
 
 /* ---------------------- Download Manager ---------------------- */
@@ -179,29 +179,54 @@ const downloadPlaylist = async (url, uid) => {
     return handleUnencrypted(info, uid);
 };
 
-const forceDownload = (bytes, name) => {
+const forceDownload = (parts, name) => {
+    const blob = new Blob(parts, {
+        type: "video/mp2t"
+    });
+
+    const objectUrl = URL.createObjectURL(blob);
+
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob([bytes]));
+    link.href = objectUrl;
     link.download = name;
+
+    document.body.appendChild(link);
     link.click();
-    URL.revokeObjectURL(link.href);
+    link.remove();
+
+    // Don't revoke immediately; mobile browsers may need time.
+    setTimeout(() => {
+        URL.revokeObjectURL(objectUrl);
+    }, 60000);
+
+    return objectUrl;
 };
 
 /* ---------------------- Main Download Flow ---------------------- */
 const startDownload = async (url, uid) => {
     const div = document.getElementById("div" + uid);
+
     div.innerHTML = "Downloading...";
     createProgress(uid);
 
-    const data = await downloadPlaylist(url, uid);
-    forceDownload(data, uid + ".ts");
+    try {
+        const data = await downloadPlaylist(url, uid);
 
-    div.innerHTML = "";
-    const a = document.createElement("a");
-    a.textContent = "Click to Download Again";
-    a.href = URL.createObjectURL(new Blob([data]));
-    a.download = uid + ".ts";
-    div.appendChild(a);
+        const objectUrl = forceDownload(data, uid + ".ts");
+
+        div.innerHTML = "";
+
+        const a = document.createElement("a");
+        a.textContent = "Click to Download Again";
+        a.href = objectUrl;
+        a.download = uid + ".ts";
+
+        div.appendChild(a);
+
+    } catch (error) {
+        console.error(error);
+        div.textContent = "Download failed: " + error.message;
+    }
 };
 
 /* ---------------------- Page Crawler ---------------------- */
